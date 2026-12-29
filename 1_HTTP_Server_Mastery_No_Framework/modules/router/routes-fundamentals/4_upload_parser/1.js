@@ -1,4 +1,6 @@
 
+const fs = require('fs');
+const path = require('path');
 
 const consumed = new WeakSet();
 
@@ -168,6 +170,108 @@ function parseParts(body, boundary, maxParts, maxFileBytes) {
 
         const name = /(?:^|;)\s*name="([^"]+)"/i.exec(disposition)?.[1];
 
-        const filename = 
+        const filename = /(?:^|;)\s*filename="([^"]*)"/i.exec(disposition)?.[1];
+
+        assert(
+            /^form-data(?:;|$)/i.test(disposition) && name,
+            400,
+            "Invalid Content-Disposition"
+        );
+
+        if (filename === undefined) {
+            const value = content.toString("utf8");
+
+            fields[name] = fields[name] === undefined ? value : [].concat(fields[name], value);
+        } else if (filename) {
+            assert(content.length <= maxFileBytes, 413, "File too large");
+
+            files.push({
+                content,
+                field: name,
+                originalName: filename,
+                savedAs: `${randomUUID()}-${sanitizeFilename(filename)}`,
+                size: content.length,
+                contentType: headers["content-type"] || "application/octet-stream"
+            });
+        }
+
+        cursor = end + marker.length;
+
+        if (body.subarray(cursor, cursor + 2).toString() === "--") {
+            return { fields, files }
+        }
+
+        cursor += 2;
+    }
+}
+
+async function removeUploadedFiles(uploadDir, files) {
+    const results = await Promise.allSettled(
+        files.map(file => fs.rm(path.join(uploadDir, path.basename(file.savedAs)),
+        { force: true }
+    ))
+    );
+
+    const errors = results.filter(result => result.status === "rejected").map(result => result.reason);
+
+    if (errors.length) {
+        throw new AggregateError(errors, "Could not remove uploaded files")
+    }
+}
+
+async function rollback(error, uploadDir, files) {
+    try {
+        await removeUploadedFiles(uploadDir, files);
+    } catch (error) {
+        throw new AggregateError([error, cleanupError], "Upload and cleanup failed")
+    }
+
+    throw error;
+}
+
+async function writeFile(filename, write, onCreated = () => {}) {
+    const file = await fs.open(filename, "wx");
+
+    try {
+        onCreated();
+        return await write(file)
+    } finally {
+        await file.close();
+    }
+}
+
+async function parseMultipartForm(req, options) {
+    const {
+        uploadDir,
+        maxBodyBytes,
+        maxFileBytes,
+        maxParts
+    } = uploadOptions(options);
+
+    assert(mediaType(req) === "multipart/form-data", 415, "Expected Content-Type: multipart/form-data");
+
+    const boundary = getBoundary(req.headers["content-type"]);
+
+    assert(boundary && boundary.length <= 70 && !/[\r\n]/.test(boundary), 400, "Invalid multipart boundary");
+
+    const body = await readBody(req, maxBodyBytes);
+
+    const { fields, files } = parseParts(
+        body,
+        boundary,
+        maxParts,
+        maxFileBytes
+    );
+
+    const written = [];
+
+    if (files.length) {
+        await fs.mkdir(uploadDir, { recursive: true });
+
+        try {
+            
+        } catch (error) {
+            
+        }
     }
 }
