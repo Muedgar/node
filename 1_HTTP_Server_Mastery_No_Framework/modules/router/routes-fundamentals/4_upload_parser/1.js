@@ -269,9 +269,15 @@ async function parseMultipartForm(req, options) {
         await fs.mkdir(uploadDir, { recursive: true });
 
         try {
-            
+            for (const file of files) {
+                await writeFile(
+                    path.join(uploadDir, file.savedAs),
+                    handle => handle.writeFile(file.content),
+                    () => written.push(file)
+                );
+            }
         } catch (error) {
-            
+            await rollback(error, uploadDir, written)
         }
     }
 }
