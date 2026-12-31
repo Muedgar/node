@@ -280,4 +280,80 @@ async function parseMultipartForm(req, options) {
             await rollback(error, uploadDir, written)
         }
     }
+
+    return {
+        boundary,
+        fields,
+        files: files.map(({ content, ...metadata }) => metadata),
+        limits: { maxBodyBytes, maxFileBytes }
+    }
+}
+
+function multipart(options) {
+    const settings = uploadOptions(options);
+
+    return async (req, res, next) => {
+        if (mediaType(req) === "multipart/form-data") {
+            const { fields, files } = await parseMultipartForm(req, settings);
+
+            req.body = fields;
+            req.files = files;
+        }
+
+        return next();
+    };
+}
+
+async function saveRequestFile(
+    req,
+    filename,
+    { limitBytes = 5_000_000, onProgress = () => {} } = {}
+) {
+    checkBodyLimit(limitBytes);
+
+    const directory = path.dirname(filename);
+
+    await fs.mkdir(directory, { recursive: true });
+
+    let bytes = 0;
+    let created = false;
+
+    try {
+        await writeFile(
+            filename,
+            async file => {
+                for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+                    bytes += chunk.length;
+
+                    assert(bytes <= limitBytes, 413, "Upload too large");
+
+                    await file.writeFile(chunk);
+
+                    onProgress(bytes);
+                }
+            },
+            () => {
+                created = true;
+            }
+        );
+
+        return bytes;
+    } catch (error) {
+        if (!created) throw error;
+
+        req.resume();
+
+        await rollback(error, directory, [
+            { savedAs: path.basename(filename) }
+        ])
+    }
+}
+
+module.exports = {
+    saveRequestFile,
+    getBoundary,
+    sanitizeFilename,
+    parseMultipartForm,
+    multipart,
+    removeUploadedFiles
 }
